@@ -1,0 +1,660 @@
+createOrReplace
+
+	/// Planilha de configuração de bloqueio (pasta ConfigBloqueio do SharePoint): uma linha por rota e AS de ITX.
+	table 'Config bloqueio'
+
+		column Operadora
+			dataType: string
+			summarizeBy: none
+			sourceColumn: Operadora
+
+		column 'Tipo de rota'
+			dataType: string
+			summarizeBy: none
+			sourceColumn: Tipo de rota
+
+		column Rota
+			dataType: string
+			summarizeBy: none
+			sourceColumn: Rota
+
+		column IPX
+			dataType: string
+			summarizeBy: none
+			sourceColumn: IPX
+
+		column 'AS de ITX'
+			dataType: string
+			summarizeBy: none
+			sourceColumn: AS de ITX
+
+		column Permite
+			dataType: string
+			summarizeBy: none
+			sourceColumn: Permite
+
+		column Bloqueia
+			dataType: string
+			summarizeBy: none
+			sourceColumn: Bloqueia
+
+		column 'Tipo de bloqueio'
+			dataType: string
+			summarizeBy: none
+			sourceColumn: Tipo de bloqueio
+
+		column Regra
+			dataType: string
+			summarizeBy: none
+			sourceColumn: Regra
+
+		column 'INR2 atual'
+			dataType: string
+			summarizeBy: none
+			sourceColumn: INR2 atual
+
+		partition 'Config bloqueio' = m
+			mode: import
+			source =
+					let
+					    // Planilha de configuração de bloqueio, na pasta ConfigBloqueio do SharePoint (ao lado de AntiSpoofing e AntiSpam).
+					    // Lê só o .xlsx mais recente da pasta e a primeira aba. Sem planilha na pasta, ou com a planilha fora do formato,
+					    // a tabela fica vazia em vez de dar erro: a atualização do painel continua funcionando e a página avisa.
+					    Fonte = SharePoint.Files("https://telefonicacorp.sharepoint.com/sites/Interconexao.TMBNL", [ApiVersion = 15]),
+					    Arquivos = Table.SelectRows(Fonte, each Text.Contains(Text.Lower([Folder Path]), "configbloqueio") and Text.Lower([Extension]) = ".xlsx" and not Text.StartsWith([Name], "~") and [Attributes]?[Hidden]? <> true),
+					    Vazia = #table(
+					        type table [Operadora = text, #"Tipo de rota" = text, Rota = text, IPX = text, #"AS de ITX" = text,
+					                    Permite = text, Bloqueia = text, #"Tipo de bloqueio" = text, Regra = text, #"INR2 atual" = text],
+					        {}),
+					    Ler = (arquivo as binary) as table =>
+					        let
+					            Pasta = Excel.Workbook(arquivo, null, true),
+					            Aba = Table.SelectRows(Pasta, each [Kind] = "Sheet"){0}[Data],
+					            // O cabeçalho é a primeira linha que tem "ROTA ENTRADA"; título e notas acima dele ficam de fora.
+					            TemCabecalho = List.Transform(Table.ToRows(Aba), (linha) =>
+					                List.Contains(List.Transform(linha, each if _ = null then "" else Text.Upper(Text.Trim(Text.From(_)))), "ROTA ENTRADA")),
+					            SemTopo = Table.Skip(Aba, List.PositionOf(TemCabecalho, true)),
+					            Cabecalhos = Table.PromoteHeaders(SemTopo, [PromoteAllScalars = true]),
+					            NomesLimpos = Table.TransformColumnNames(Cabecalhos, each Text.Upper(Text.Trim(_))),
+					            Colunas = Table.SelectColumns(NomesLimpos, {"OPERADORA", "TRAFEGO", "ROTA ENTRADA", "IPX", "AS DE ITX", "PERMITE", "BLOQUEIA", "TIPO BLOQUEIO", "REGRA", "INR2 ATUAL"}),
+					            Textos = Table.TransformColumns(Colunas, {}, each if _ = null then null else Text.Trim(Text.From(_))),
+					            // Linhas de nota e cabeçalho repetido não têm rota.
+					            SoRotas = Table.SelectRows(Textos, each [ROTA ENTRADA] <> null and [ROTA ENTRADA] <> "" and Text.Upper([ROTA ENTRADA]) <> "ROTA ENTRADA"),
+					            Renomeadas = Table.RenameColumns(SoRotas, {
+					                {"OPERADORA", "Operadora"}, {"TRAFEGO", "Tipo de rota"}, {"ROTA ENTRADA", "Rota"}, {"AS DE ITX", "AS de ITX"},
+					                {"PERMITE", "Permite"}, {"BLOQUEIA", "Bloqueia"}, {"TIPO BLOQUEIO", "Tipo de bloqueio"}, {"REGRA", "Regra"},
+					                {"INR2 ATUAL", "INR2 atual"}})
+					        in
+					            Table.TransformColumnTypes(Renomeadas, {
+					                {"Operadora", type text}, {"Tipo de rota", type text}, {"Rota", type text}, {"IPX", type text}, {"AS de ITX", type text},
+					                {"Permite", type text}, {"Bloqueia", type text}, {"Tipo de bloqueio", type text}, {"Regra", type text}, {"INR2 atual", type text}}),
+					    Resultado =
+					        if Table.IsEmpty(Arquivos) then Vazia
+					        else try Ler(Table.First(Table.Sort(Arquivos, {{"Date modified", Order.Descending}}))[Content]) otherwise Vazia
+					in
+					    Resultado
+
+	/// Uma linha por rota, com a operadora da extração e o que a planilha de configuração diz dela.
+	table Rotas
+
+		column Rota
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: Antispoofing[Rota]
+
+		column Operadora
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Operadora]
+
+		column 'Tipo de rota'
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Tipo de rota]
+
+		column 'Tipo de bloqueio'
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Tipo de bloqueio]
+
+		column Regra
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Regra]
+
+		column Bloqueia
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Bloqueia]
+
+		column Permite
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Permite]
+
+		partition Rotas = calculated
+			mode: import
+			source =
+					VAR Extracao = ALLNOBLANKROW ( Antispoofing[Rota], Antispoofing[Operadora] )
+					VAR Todas = DISTINCT ( UNION ( DISTINCT ( Antispoofing[Rota] ), DISTINCT ( 'Config bloqueio'[Rota] ) ) )
+					RETURN
+					    ADDCOLUMNS (
+					        Todas,
+					        "Operadora",
+					            VAR R = [Rota]
+					            RETURN
+					                COALESCE (
+					                    MAXX ( FILTER ( 'Config bloqueio', 'Config bloqueio'[Rota] = R ), 'Config bloqueio'[Operadora] ),
+					                    MAXX ( FILTER ( Extracao, Antispoofing[Rota] = R ), Antispoofing[Operadora] )
+					                ),
+					        "Tipo de rota",
+					            VAR R = [Rota]
+					            VAR T = CONCATENATEX ( DISTINCT ( SELECTCOLUMNS ( FILTER ( 'Config bloqueio', 'Config bloqueio'[Rota] = R ), "@V", 'Config bloqueio'[Tipo de rota] ) ), [@V], " | " )
+					            RETURN IF ( T = "", "Sem configuração", T ),
+					        "Tipo de bloqueio",
+					            VAR R = [Rota]
+					            VAR T = CONCATENATEX ( DISTINCT ( SELECTCOLUMNS ( FILTER ( 'Config bloqueio', 'Config bloqueio'[Rota] = R ), "@V", 'Config bloqueio'[Tipo de bloqueio] ) ), [@V], " | " )
+					            RETURN IF ( T = "", "Sem configuração", T ),
+					        "Regra",
+					            VAR R = [Rota]
+					            VAR T = CONCATENATEX ( DISTINCT ( SELECTCOLUMNS ( FILTER ( 'Config bloqueio', 'Config bloqueio'[Rota] = R ), "@V", 'Config bloqueio'[Regra] ) ), [@V], " | " )
+					            RETURN T,
+					        "Bloqueia",
+					            VAR R = [Rota]
+					            VAR T = CONCATENATEX ( DISTINCT ( SELECTCOLUMNS ( FILTER ( 'Config bloqueio', 'Config bloqueio'[Rota] = R ), "@V", 'Config bloqueio'[Bloqueia] ) ), [@V], " | " )
+					            RETURN T,
+					        "Permite",
+					            VAR R = [Rota]
+					            VAR T = CONCATENATEX ( DISTINCT ( SELECTCOLUMNS ( FILTER ( 'Config bloqueio', 'Config bloqueio'[Rota] = R ), "@V", 'Config bloqueio'[Permite] ) ), [@V], " | " )
+					            RETURN T
+					    )
+
+	/// Uma linha por rota e tipo de bloqueio da planilha ("CSP/IDP" vira CSP e IDP). Filtra as rotas nos dois sentidos.
+	table 'Tipos de bloqueio'
+
+		column Rota
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Rota]
+
+		column 'Tipo de bloqueio'
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Tipo de bloqueio]
+
+		partition 'Tipos de bloqueio' = calculated
+			mode: import
+			source =
+					VAR Base =
+					    DISTINCT (
+					        SELECTCOLUMNS (
+					            FILTER ( 'Config bloqueio', 'Config bloqueio'[Tipo de bloqueio] <> "" ),
+					            "Rota", 'Config bloqueio'[Rota],
+					            "Caminho",
+					                // a barra separa os tipos ("CSP/IDP"), menos em "BAD List/Good List", que é um tipo só
+					                VAR T = 'Config bloqueio'[Tipo de bloqueio]
+					                VAR P = SEARCH ( "BAD LIST/GOOD LIST", T, 1, 0 )
+					                VAR Protegido = IF ( P > 0, REPLACE ( T, P + 8, 1, "§" ), T )
+					                RETURN SUBSTITUTE ( Protegido, "/", "|" )
+					        )
+					    )
+					VAR Itens =
+					    GENERATE (
+					        Base,
+					        VAR Caminho = [Caminho]
+					        RETURN
+					            SELECTCOLUMNS (
+					                GENERATESERIES ( 1, PATHLENGTH ( Caminho ) ),
+					                "Tipo de bloqueio", SUBSTITUTE ( TRIM ( PATHITEM ( Caminho, [Value] ) ), "§", "/" )
+					            )
+					    )
+					RETURN
+					    DISTINCT ( SELECTCOLUMNS ( Itens, "Rota", [Rota], "Tipo de bloqueio", [Tipo de bloqueio] ) )
+
+	/// Botões de período da página Aumento dos bloqueios (7, 15 e 30 dias). Sem relação com as outras tabelas.
+	table Janela
+
+		column Janela
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Janela]
+			sortByColumn: Dias
+
+		column Dias
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Dias]
+
+		partition Janela = calculated
+			mode: import
+			source = DATATABLE ( "Janela", STRING, "Dias", INTEGER, { { "7 dias", 7 }, { "15 dias", 15 }, { "30 dias", 30 } } )
+
+	/// Uma linha por operadora do número de origem (A) da extração, com o grupo: Vivo SMP, TIM SMP, Claro SMP, outras operadoras ou sem operadora identificada.
+	table 'Operadoras do número A'
+
+		column 'Operadora do número A'
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Operadora do número A]
+
+		column Grupo
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Grupo]
+			sortByColumn: 'Ordem do grupo'
+
+		column 'Ordem do grupo'
+			isHidden
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Ordem do grupo]
+
+		partition 'Operadoras do número A' = calculated
+			mode: import
+			source =
+					// Uma linha por operadora do número de origem (A) que aparece na extração, com o grupo da página Aumento dos bloqueios.
+					// Os códigos são os da coluna Operadora de origem. Os móveis da Vivo, TIM e Claro vêm como VIVO, TIM e CLARO; os fixos
+					// vêm com outro código (VIVOF, TIMF, EBT...) e ficam em "Outras operadoras". Para mudar um grupo, mude a lista e tecle Enter.
+					VAR Grupos =
+					    DATATABLE (
+					        "Código", STRING, "Grupo", STRING, "Ordem", INTEGER,
+					        {
+					            { "VIVO", "Vivo SMP", 1 },
+					            { "TIM", "TIM SMP", 2 },
+					            { "CLARO", "Claro SMP", 3 },
+					            { "Sem informação", "Sem operadora identificada", 5 },
+					            { "", "Sem operadora identificada", 5 }
+					        }
+					    )
+					RETURN
+					    ADDCOLUMNS (
+					        SELECTCOLUMNS ( ALLNOBLANKROW ( Antispoofing[Operadora de origem] ), "Operadora do número A", Antispoofing[Operadora de origem] ),
+					        "Grupo",
+					            VAR Op = TRIM ( [Operadora do número A] )
+					            RETURN COALESCE ( MAXX ( FILTER ( Grupos, [Código] = Op ), [Grupo] ), "Outras operadoras" ),
+					        "Ordem do grupo",
+					            VAR Op = TRIM ( [Operadora do número A] )
+					            RETURN COALESCE ( MAXX ( FILTER ( Grupos, [Código] = Op ), [Ordem] ), 4 )
+					    )
+
+	relationship Antispoofing_Rota_Rotas
+		fromColumn: Antispoofing.Rota
+		toColumn: Rotas.Rota
+
+	relationship Tipos_Rota_Rotas
+		crossFilteringBehavior: bothDirections
+		fromColumn: 'Tipos de bloqueio'.Rota
+		toColumn: Rotas.Rota
+
+	relationship Antispoofing_Origem_OperadorasA
+		fromColumn: Antispoofing.'Operadora de origem'
+		toColumn: 'Operadoras do número A'.'Operadora do número A'
+
+	ref table Calendario
+
+		/// Dia da semana e data, por exemplo "seg 02/11" (eixo do gráfico por dia).
+		column 'Dia (rótulo)' = FORMAT ( Calendario[Date], "ddd dd/mm" )
+			summarizeBy: none
+			sortByColumn: Date
+
+	ref table Medidas
+
+		/// Tamanho do período comparado: o botão marcado (7, 15 ou 30 dias); sem botão marcado, 7.
+		measure 'Dias do período' = SELECTEDVALUE ( Janela[Dias], 7 )
+			formatString: 0
+			displayFolder: Aumento dos bloqueios
+
+		/// Último dia da extração do Anti-Spoofing. O período atual termina nele.
+		measure 'Último dia com dados' = CALCULATE ( MAX ( Antispoofing[Data] ), REMOVEFILTERS () )
+			formatString: dd/mm/yyyy
+			displayFolder: Aumento dos bloqueios
+
+		/// Primeiro dia da extração do Anti-Spoofing (para avisar quando o período anterior não tem dados completos).
+		measure 'Primeiro dia com dados' = CALCULATE ( MIN ( Antispoofing[Data] ), REMOVEFILTERS () )
+			formatString: dd/mm/yyyy
+			displayFolder: Aumento dos bloqueios
+
+		/// Chamadas bloqueadas pelo Anti-Spoofing nos últimos N dias com dados.
+		measure 'Bloqueadas no período atual' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				RETURN
+				    CALCULATE ( [Chamadas bloqueadas (Spoofing)], REMOVEFILTERS ( Calendario ), DATESBETWEEN ( Calendario[Date], Fim - N + 1, Fim ) )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					RETURN
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+
+		/// Chamadas bloqueadas nos N dias antes do período atual.
+		measure 'Bloqueadas no período anterior' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				RETURN
+				    CALCULATE ( [Chamadas bloqueadas (Spoofing)], REMOVEFILTERS ( Calendario ), DATESBETWEEN ( Calendario[Date], Fim - 2 * N + 1, Fim - N ) )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					RETURN
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+
+		/// Bloqueadas no período atual menos as do período anterior. Positivo = aumento.
+		measure 'Variação das bloqueadas' = [Bloqueadas no período atual] - [Bloqueadas no período anterior]
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					VAR Base =
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+					RETURN
+					    """+""" & Base & ";""−""" & Base & ";0"
+
+		/// Variação das bloqueadas ÷ bloqueadas no período anterior.
+		measure 'Variação % das bloqueadas' = DIVIDE ( [Variação das bloqueadas], [Bloqueadas no período anterior] )
+			formatString: "+"0.0%;"−"0.0%;0.0%
+			displayFolder: Aumento dos bloqueios
+
+		/// A variação com o % entre parênteses, para o cartão: "+1,2 mi  (+5,3%)".
+		measure 'Variação com % das bloqueadas' = [Variação das bloqueadas]
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					VAR Base =
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+					VAR Extra = FORMAT ( [Variação % das bloqueadas], """+""0.0%;""−""0.0%;0.0%" )
+					VAR Texto = IF ( Extra = "", "", "  ""(" & Extra & ")""" )
+					RETURN
+					    """+""" & Base & Texto & ";""−""" & Base & Texto & ";0"
+
+		/// Linha azul do gráfico: bloqueadas em cada dia do período atual.
+		measure 'Bloqueadas no dia - período atual' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				VAR Dia = MAX ( Calendario[Date] )
+				VAR NoPeriodo = HASONEVALUE ( Calendario[Date] ) && Dia > Fim - N && Dia <= Fim
+				RETURN
+				    IF ( NoPeriodo, COALESCE ( [Chamadas bloqueadas (Spoofing)], 0 ) )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					RETURN
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+
+		/// Linha cinza do gráfico: bloqueadas N dias antes de cada dia (com 7, o mesmo dia da semana anterior).
+		measure 'Bloqueadas no dia - período anterior' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				VAR Dia = MAX ( Calendario[Date] )
+				VAR NoPeriodo = HASONEVALUE ( Calendario[Date] ) && Dia > Fim - N && Dia <= Fim
+				VAR Comparado = Dia - N
+				RETURN
+				    IF (
+				        NoPeriodo && Comparado >= [Primeiro dia com dados],
+				        COALESCE ( CALCULATE ( [Chamadas bloqueadas (Spoofing)], REMOVEFILTERS ( Calendario ), Calendario[Date] = Comparado ), 0 )
+				    )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					RETURN
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+
+		/// Na dica do gráfico: o dia do período anterior comparado com o dia do eixo.
+		measure 'Dia comparado' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				VAR Dia = MAX ( Calendario[Date] )
+				VAR NoPeriodo = HASONEVALUE ( Calendario[Date] ) && Dia > Fim - N && Dia <= Fim
+				RETURN
+				    IF ( NoPeriodo, FORMAT ( Dia - N, "ddd dd/mm" ) )
+			displayFolder: Aumento dos bloqueios
+
+		/// Fim do eixo do gráfico por dia: 1,25 × o maior valor, para os rótulos caberem.
+		measure 'Eixo - bloqueadas por dia' =
+				1.25 * MAX (
+				    MAXX ( ALLSELECTED ( Calendario[Dia (rótulo)] ), [Bloqueadas no dia - período atual] ),
+				    MAXX ( ALLSELECTED ( Calendario[Dia (rótulo)] ), [Bloqueadas no dia - período anterior] )
+				)
+			formatString: #,##0
+			displayFolder: Aumento dos bloqueios
+
+		/// Texto embaixo do título com as datas comparadas.
+		measure 'Texto do período comparado' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				VAR Incompleto = Fim - 2 * N + 1 < [Primeiro dia com dados]
+				RETURN
+				    "Últimos " & N & " dias (" & FORMAT ( Fim - N + 1, "dd/mm" ) & " a " & FORMAT ( Fim, "dd/mm" )
+				        & ") contra os " & N & " dias anteriores (" & FORMAT ( Fim - 2 * N + 1, "dd/mm" ) & " a " & FORMAT ( Fim - N, "dd/mm" ) & ")"
+				        & IF ( Incompleto, " · Atenção: há dados só desde " & FORMAT ( [Primeiro dia com dados], "dd/mm" ), "" )
+			displayFolder: Aumento dos bloqueios
+
+		/// Subtítulo do gráfico por dia.
+		measure 'Subtítulo - gráfico do período' =
+				VAR N = [Dias do período]
+				RETURN
+				    "Azul: últimos " & N & " dias · cinza: " & N & " dias antes" & IF ( N = 7, " (o mesmo dia da semana anterior)", "" )
+			displayFolder: Aumento dos bloqueios
+
+		/// Barras cinza: bloqueadas com número de A da Vivo, TIM ou Claro SMP no período anterior.
+		measure 'Vivo, TIM e Claro SMP - período anterior' =
+				VAR Grupo = SELECTEDVALUE ( 'Operadoras do número A'[Grupo] )
+				RETURN
+				    // só as três barras; com 0 quando não houve bloqueio, para a barra não sumir
+				    IF ( Grupo IN { "Vivo SMP", "TIM SMP", "Claro SMP" }, COALESCE ( [Bloqueadas no período anterior], 0 ) )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					RETURN
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+
+		/// Barras azuis: bloqueadas com número de A da Vivo, TIM ou Claro SMP no período atual; o rótulo traz a variação: "4,7 mi  (−31,0%)".
+		measure 'Vivo, TIM e Claro SMP - período atual' =
+				VAR Grupo = SELECTEDVALUE ( 'Operadoras do número A'[Grupo] )
+				RETURN
+				    // só as três barras; com 0 quando não houve bloqueio, para a barra não sumir
+				    IF ( Grupo IN { "Vivo SMP", "TIM SMP", "Claro SMP" }, COALESCE ( [Bloqueadas no período atual], 0 ) )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					VAR Base =
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+					VAR Extra = FORMAT ( [Variação % das bloqueadas], """+""0.0%;""−""0.0%;0.0%" )
+					VAR Texto = IF ( Extra = "", "", "  ""(" & Extra & ")""" )
+					RETURN
+					    Base & Texto
+
+		/// Fim do eixo do gráfico de Vivo, TIM e Claro SMP: 1,5 × a maior barra, para o rótulo com a variação caber.
+		measure 'Eixo - Vivo, TIM e Claro SMP' =
+				VAR Maior =
+				    MAXX (
+				        ALLSELECTED ( 'Operadoras do número A'[Grupo] ),
+				        MAX ( [Vivo, TIM e Claro SMP - período anterior], [Vivo, TIM e Claro SMP - período atual] )
+				    )
+				RETURN
+				    IF ( Maior > 0, 1.5 * Maior )
+			formatString: #,##0
+			displayFolder: Aumento dos bloqueios
+
+		/// Tabela das outras operadoras: bloqueadas com número de A de cada operadora no período anterior.
+		measure 'Outras operadoras - período anterior' =
+				VAR Anterior = CALCULATE ( [Bloqueadas no período anterior], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				VAR Atual = CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				RETURN
+				    // em branco (a linha some) quando a operadora não teve bloqueio em nenhum dos dois períodos
+				    IF ( Anterior + Atual > 0, Anterior + 0 )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					RETURN
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+
+		/// Tabela das outras operadoras: bloqueadas com número de A de cada operadora no período atual.
+		measure 'Outras operadoras - período atual' =
+				VAR Anterior = CALCULATE ( [Bloqueadas no período anterior], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				VAR Atual = CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				RETURN
+				    // em branco (a linha some) quando a operadora não teve bloqueio em nenhum dos dois períodos
+				    IF ( Anterior + Atual > 0, Atual + 0 )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					RETURN
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+
+		/// Tabela das outras operadoras: período atual menos o anterior.
+		measure 'Outras operadoras - variação' =
+				VAR Anterior = CALCULATE ( [Bloqueadas no período anterior], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				VAR Atual = CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				RETURN
+				    // em branco (a linha some) quando a operadora não teve bloqueio em nenhum dos dois períodos
+				    IF ( Anterior + Atual > 0, Atual - Anterior )
+			displayFolder: Aumento dos bloqueios
+
+			formatStringDefinition =
+					VAR Valor = ABS ( SELECTEDMEASURE () )
+					VAR Base =
+					    SWITCH (
+					        TRUE (),
+					        Valor >= 1E9, "#,##0,,,.00"" bi""",
+					        Valor >= 1E6, "#,##0,,.0"" mi""",
+					        Valor >= 1E3, "#,##0,.0"" mil""",
+					        "#,##0"
+					    )
+					RETURN
+					    """+""" & Base & ";""−""" & Base & ";0"
+
+		/// Motivo com mais chamadas bloqueadas da operadora, somando os dois períodos.
+		measure 'Outras operadoras - principal motivo' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				VAR Motivos =
+				    CALCULATETABLE (
+				        ADDCOLUMNS ( VALUES ( Antispoofing[Motivo] ), "@Bloqueadas", [Chamadas bloqueadas (Spoofing)] ),
+				        REMOVEFILTERS ( Calendario ),
+				        DATESBETWEEN ( Calendario[Date], Fim - 2 * N + 1, Fim ),
+				        KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" )
+				    )
+				VAR Principal = TOPN ( 1, FILTER ( Motivos, [@Bloqueadas] > 0 ), [@Bloqueadas], DESC )
+				RETURN
+				    IF ( NOT ISEMPTY ( Principal ), CONCATENATEX ( Principal, Antispoofing[Motivo], " / " ) )
+			displayFolder: Aumento dos bloqueios
+
+		/// Responde se houve bloqueio de número de A de outras operadoras (subtítulo da tabela).
+		measure 'Subtítulo - outras operadoras' =
+				VAR N = [Dias do período]
+				VAR Fim = [Último dia com dados]
+				VAR Anterior = CALCULATE ( [Bloqueadas no período anterior], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				VAR Atual = CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				VAR QtdAtual =
+				    CALCULATE (
+				        DISTINCTCOUNT ( Antispoofing[Operadora de origem] ),
+				        REMOVEFILTERS ( Calendario ),
+				        DATESBETWEEN ( Calendario[Date], Fim - N + 1, Fim ),
+				        KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ),
+				        KEEPFILTERS ( Antispoofing[Qtd bloqueadas] > 0 )
+				    )
+				VAR QtdAnterior =
+				    CALCULATE (
+				        DISTINCTCOUNT ( Antispoofing[Operadora de origem] ),
+				        REMOVEFILTERS ( Calendario ),
+				        DATESBETWEEN ( Calendario[Date], Fim - 2 * N + 1, Fim - N ),
+				        KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ),
+				        KEEPFILTERS ( Antispoofing[Qtd bloqueadas] > 0 )
+				    )
+				RETURN
+				    SWITCH (
+				        TRUE (),
+				        QtdAtual > 0,
+				            "Sim: " & QtdAtual & IF ( QtdAtual = 1, " operadora", " operadoras" ) & " no período atual, com "
+				                & IF ( Atual >= 1E6, FORMAT ( Atual / 1E6, "#,##0.0" ) & " mi", IF ( Atual >= 1E3, FORMAT ( Atual / 1E3, "#,##0.0" ) & " mil", FORMAT ( Atual + 0, "#,##0" ) ) ) & " bloqueadas (eram " & IF ( Anterior >= 1E6, FORMAT ( Anterior / 1E6, "#,##0.0" ) & " mi", IF ( Anterior >= 1E3, FORMAT ( Anterior / 1E3, "#,##0.0" ) & " mil", FORMAT ( Anterior + 0, "#,##0" ) ) ) & ")",
+				        QtdAnterior > 0,
+				            "Não no período atual. No anterior, " & QtdAnterior & IF ( QtdAnterior = 1, " operadora", " operadoras" )
+				                & ", com " & IF ( Anterior >= 1E6, FORMAT ( Anterior / 1E6, "#,##0.0" ) & " mi", IF ( Anterior >= 1E3, FORMAT ( Anterior / 1E3, "#,##0.0" ) & " mil", FORMAT ( Anterior + 0, "#,##0" ) ) ) & " bloqueadas",
+				        "Não: nenhuma outra operadora teve número de A bloqueado nos dois períodos"
+				    )
+			displayFolder: Aumento dos bloqueios
+
+		/// Linha em cima do bloco de baixo: como as bloqueadas do período atual se dividem pela operadora do número de A.
+		measure 'Texto - operadora do número A' =
+				VAR SMP = CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Vivo SMP" ) )
+				    + CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "TIM SMP" ) )
+				    + CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Claro SMP" ) )
+				VAR Outras = CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Outras operadoras" ) )
+				VAR Sem = CALCULATE ( [Bloqueadas no período atual], KEEPFILTERS ( 'Operadoras do número A'[Grupo] = "Sem operadora identificada" ) )
+				VAR Total = [Bloqueadas no período atual]
+				RETURN
+				    "Bloqueadas no período atual pela operadora do número de A: Vivo, TIM e Claro SMP " & IF ( SMP >= 1E6, FORMAT ( SMP / 1E6, "#,##0.0" ) & " mi", IF ( SMP >= 1E3, FORMAT ( SMP / 1E3, "#,##0.0" ) & " mil", FORMAT ( SMP + 0, "#,##0" ) ) )
+				        & " · outras operadoras " & IF ( Outras >= 1E6, FORMAT ( Outras / 1E6, "#,##0.0" ) & " mi", IF ( Outras >= 1E3, FORMAT ( Outras / 1E3, "#,##0.0" ) & " mil", FORMAT ( Outras + 0, "#,##0" ) ) )
+				        & " · sem operadora identificada na extração " & IF ( Sem >= 1E6, FORMAT ( Sem / 1E6, "#,##0.0" ) & " mi", IF ( Sem >= 1E3, FORMAT ( Sem / 1E3, "#,##0.0" ) & " mil", FORMAT ( Sem + 0, "#,##0" ) ) )
+				        & IF ( Sem > 0, " (" & FORMAT ( DIVIDE ( Sem, Total ), "0%" ) & ", não entra nos quadros abaixo)", "" )
+			displayFolder: Aumento dos bloqueios
+
